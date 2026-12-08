@@ -34,3 +34,11 @@
 | zhihu-draft-publish | 把 Hugo 博客文章同步到知乎草稿箱（只写草稿，发布/删除需用户确认） |
 | research-guide | 深度研究/分析：证据层级、交叉验证、检索范式、子场景路由（官方英文 skill） |
 | ci-setup | 给软件项目从零搭建 CI：测试 + 依赖 + workflow 三件套串成 PR 门禁（含 Uranus 案例） |
+
+## projects（具体项目 · 领域知识）
+
+某个项目内部的实现约定与踩坑经验，换项目不通用，但同类问题可借鉴。
+
+| skill | 用途 |
+|-------|------|
+| uranus/uranus-training-visualization | 给 Uranus 训练循环挂可视化：按步数 dump 输入视频 / skeleton / 相机参数 / latents，用来自查数据管线与值域（含 [0,1] vs [0,255] 黑视频排查） |
