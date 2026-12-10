@@ -42,3 +42,4 @@
 | skill | 用途 |
 |-------|------|
 | uranus/uranus-training-visualization | 给 Uranus 训练循环挂可视化：按步数 dump 输入视频 / skeleton / 相机参数 / latents，用来自查数据管线与值域（含 [0,1] vs [0,255] 黑视频排查） |
+| uranus/hobot-model-download | Hobot 模型下载：经「火山开发机 → 火山 TOS → AIDI 挂载 Bucket」高速下载 Wan 1.3B / 5B 底座权重与 Tokenizer 到 Hobot 平台（附上传/同步/提交脚本与踩坑） |

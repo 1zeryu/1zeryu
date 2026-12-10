@@ -1,0 +1,194 @@
+"""Submit or inspect an AIDI DAG v2 job that syncs models from TOS into a mounted bucket."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import secrets
+import shlex
+import shutil
+import tempfile
+from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+from urllib.parse import urlsplit
+
+REQUIRED_SDK = "0.20.23"
+DEFAULT_ENDPOINT = "http://aidi.hobot.cc"
+DEFAULT_PROJECT_ID = "GA2020005"
+DEFAULT_QUEUE = "project-h20-hpc1-digua-vcloud"
+DEFAULT_IMAGE = "docker.hobot.cc/imagesys/uranus:20260414"
+
+
+def _no_proxy(hosts: list[str]) -> None:
+    prev = (os.environ.get("no_proxy") or os.environ.get("NO_PROXY", "")).split(",")
+    val = ",".join(dict.fromkeys(x for x in [*prev, *hosts] if x))
+    os.environ.update(NO_PROXY=val, no_proxy=val)
+
+
+def _client():
+    try:
+        sdk_ver = version("aidisdk")
+    except PackageNotFoundError:
+        sdk_ver = "missing"
+    if sdk_ver != REQUIRED_SDK:
+        raise SystemExit(f"Require aidisdk=={REQUIRED_SDK} for DAG v2; found {sdk_ver}")
+    _no_proxy([".hobot.cc", "hobot.cc"])
+    logging.disable(logging.CRITICAL)
+    from aidisdk import AIDIClient
+
+    return AIDIClient(endpoint=DEFAULT_ENDPOINT)
+
+
+def query_status(receipt_path: Path, with_logs: bool) -> int:
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    dag_name = receipt["dag_name"]
+    dag_mod = _client().dag
+    dag = next((item for item in dag_mod.query_dag_list(name=dag_name) if item.dag_name == dag_name), None)
+    if dag is None:
+        print(json.dumps({"dag_name": dag_name, "visible": False}, indent=2))
+        return 1
+    api = dag_mod.compute_request
+    jobs = api.list_jobv2_api(query_param={"dag_id": dag.id, "current": 1, "page_size": 20}).data.get("list", [])
+    out_jobs = []
+    for job in jobs:
+        st = job.get("job_status") or {}
+        entry = {
+            "job_id": job.get("job_id"),
+            "job_name": job.get("job_name"),
+            "phase": st.get("phase"),
+            "running_time": st.get("running_time"),
+            "finish_time": st.get("finish_time"),
+            "reason": st.get("reason"),
+        }
+        if with_logs and entry["job_id"] and entry["phase"] not in (None, "Queuing", "Pending"):
+            entry["log_url"] = (api.get_job_log_api(query_param={"job_id": entry["job_id"]}).data or {}).get("log")
+        out_jobs.append(entry)
+    print(json.dumps({"dag_name": dag_name, "dag_id": dag.id, "dag_state": dag.state, "jobs": out_jobs}, indent=2))
+    return 0
+
+
+def submit(args: argparse.Namespace) -> int:
+    ak = os.environ.get("VOLC_ACCESSKEY", "")
+    sk = os.environ.get("VOLC_SECRETKEY", "")
+    if not ak or not sk:
+        raise SystemExit("VOLC_ACCESSKEY and VOLC_SECRETKEY must be exported before submitting")
+
+    from aidisdk.compute.job_abstract import JobMountType, MountItem, MountMode, RunningResourceConfig, StartUpConfig
+    from aidisdk.compute.package_abstract import CodePackageConfig, LocalPackageItem
+    from aidisdk.infra.environ import ClusterOSEnviron
+
+    scripts_dir = Path(__file__).resolve().parent
+    base = args.runs_dir.expanduser().resolve()
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = args.name or f"uranus_model_sync_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}"
+    run = base / name
+    payload = run / "payload"
+    run.mkdir(mode=0o700)
+    payload.mkdir(mode=0o700)
+
+    for fname in ("aidi_tos_sync_models.py", "aidi_tos_sync_models_worker.sh"):
+        shutil.copy2(scripts_dir / fname, payload / fname)
+
+    receipt = run / "submission.json"
+    data = {
+        "dag_name": name,
+        "project_id": args.project_id,
+        "queue": args.queue,
+        "mount_bucket": args.mount_bucket,
+        "dest": args.dest,
+        "stage": "preflight",
+    }
+
+    def save(stage: str, **extra) -> None:
+        data.update(stage=stage, **extra)
+        tmp = run / "submission.next"
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(receipt)
+
+    save("preflight")
+    d = _client().dag
+    q = d.get_queue(args.queue)
+    if not q or q.project_id != args.project_id:
+        raise RuntimeError(f"Queue {args.queue} unavailable or mismatched with project {args.project_id}")
+    if any(r.dag_name == name for r in d.query_dag_list(name=name)):
+        raise RuntimeError(f"DAG already exists: {name}")
+
+    hosts = []
+    for item in d.cluster_config(args.queue).upload_package_configs:
+        if item.endpoint_url:
+            h = urlsplit(item.endpoint_url if "://" in item.endpoint_url else "//" + item.endpoint_url).hostname
+            if h:
+                hosts.append(h)
+    _no_proxy(hosts)
+
+    worker_cmd = (
+        f"bash aidi_tos_sync_models_worker.sh "
+        f"--bucket {shlex.quote(args.bucket)} "
+        f"--prefix {shlex.quote(args.prefix)} "
+        f"--dest {shlex.quote(args.dest)}"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="aidi-sync-", dir="/tmp") as tmp:
+        os.environ["TMPDIR"] = tmp
+        tempfile.tempdir = tmp
+        dag = d.new_dag(
+            name=name,
+            project_id=args.project_id,
+            queue_name=args.queue,
+            priority=3,
+            desc="Sync models from TOS to mounted AIDI bucket",
+            code_package=CodePackageConfig(raw_package=LocalPackageItem(lpath=str(payload), follow_softlink=False)),
+        )
+        dag.env.pop(ClusterOSEnviron.token_symbol, None)
+        dag.new_job(
+            name=name,
+            job_type="train",
+            queue_name=args.queue,
+            startup=StartUpConfig(command=worker_cmd, startup_dir="/running_package/code_package"),
+            running_resource=RunningResourceConfig(
+                docker_image=args.image,
+                instance=1,
+                cpu=args.cpu,
+                gpu=args.gpu,
+                cpu_mem_ratio=4,
+                walltime=args.walltime,
+            ),
+            mount=[MountItem(JobMountType.BUCKET, args.mount_bucket, MountMode.READ_AND_WRITE)],
+            env={"VOLC_ACCESSKEY": ak, "VOLC_SECRETKEY": sk},
+            max_retries=0,
+        )
+        save("submitting")
+        d.submit_dag(dag, timeout=60, allow_duplicate_dag_name=False)
+        save("submitted")
+    print(json.dumps({"dag_name": name, "receipt": str(receipt)}, indent=2))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--status", type=Path, help="Query existing submission.json instead of submitting")
+    parser.add_argument("--logs", action="store_true", help="Include log_url with --status")
+    parser.add_argument("--name")
+    parser.add_argument("--bucket", default="uranus-data")
+    parser.add_argument("--prefix", default="model_weights")
+    parser.add_argument("--dest", default="/horizon-bucket/d-robotics-bucket/users/yukun.zhou/models")
+    parser.add_argument("--mount-bucket", default="d-robotics-bucket")
+    parser.add_argument("--project-id", default=DEFAULT_PROJECT_ID)
+    parser.add_argument("--queue", default=DEFAULT_QUEUE)
+    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser.add_argument("--gpu", type=int, default=8)
+    parser.add_argument("--cpu", type=int, default=64)
+    parser.add_argument("--walltime", type=int, default=15)
+    parser.add_argument("--runs-dir", type=Path, default=Path.home() / "my_tmp/uranus")
+    args = parser.parse_args(argv)
+
+    if args.status is not None:
+        return query_status(args.status, args.logs)
+    return submit(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
