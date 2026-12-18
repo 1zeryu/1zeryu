@@ -18,6 +18,8 @@ models_dest = "/horizon-bucket/d-robotics-bucket/users/<user>/models"
 mount_bucket = "d-robotics-bucket"
 project_id = "GA2020005"
 queue = "project-h20-hpc1-digua-vcloud"
+allow_clusters = "vcloud"
+priority = 5
 image = "docker.hobot.cc/imagesys/uranus:20260414"
 
 [tos]

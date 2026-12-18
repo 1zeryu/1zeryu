@@ -136,6 +136,9 @@ $VOLC_PYTHON scripts/tos_upload_models.py \
 
 1. **凭据不进代码包与回执**：`set_tos.sh` 建议 `chmod 600` 且**不要写进 `payload/`、容器镜像或 Git**。`submit_aidi_model_sync.py` 仅在提交瞬间将 AK/SK 注入 `dag.new_job(..., env=...)`，并立即剔除 `ClusterOSEnviron.token_symbol`，不写入 `submission.json`。
 2. **AIDI SDK 版本与入口**：必须使用 `aidisdk==0.20.23` 且显式传 `endpoint="http://aidi.hobot.cc"`；`0.18.0` 或默认 `model.aidi.hobot.cc` 会报 `405 Method Not Allowed`。
-3. **H20 队列整节点约束**：`project-h20-hpc1-digua-vcloud` 必须按 `gpu=8, cpu=64, cpu_mem_ratio=4` 申请。
+3. **优先选择空闲队列与高优先级提交（`--auto-queue` / `--priority 5`）**：
+   - `aidisdk` 中 `priority=3` 为 `medium`、`priority >= 4`（默认 `5`）为 `high`。提交同步任务前应使用 `--priority 5`，并用 `--auto-queue` 自动探测当前排队数（`list_jobv2_api(phase="Queuing").total`）最少的可用队列。
+   - **网络连通性红线**：并非所有空闲集群都能访问火山 TOS。实测只有同在火山云内网的 **`vcloud` 集群**（如 `project-h20-hpc1-digua-vcloud`、`project-h20-hpc1-digua-public-vcloud`）可高速直连 `tos-cn-beijing.ivolces.com`；`bcloud`（如 `share-4090-bcloud`）和 `acloud-langfang`（如 `share-5000pro-acloud-langfang`）虽然经常 `queuing=0` 秒调度，但无法访问或会在 `tos-cn-beijing.volces.com` 上 `ReadTimeout`。因此 `--auto-queue` 默认仅在 `--allow-clusters vcloud` 中择优（且在 `project-h20-hpc1-digua-public-vcloud` 等允许单卡的队列中按需申请 `--gpu 1 --cpu 12` 减少排队）；`project-h20-hpc1-digua-vcloud` 整节点约束仍为 `gpu=8, cpu=64, cpu_mem_ratio=4`。
+   - 此外，`share-*` 共享队列的 `q.project_id` 为空字符串，校验权限时须允许 `q.project_id in ("", project_id)`。
 4. **内网源 `NO_PROXY`**：worker 安装 `tos==2.9.3` 时需把 `pypi.hobot.cc` 与 `horizon-devops-artifactory.cn-beijing-vpc.oss.aliyuncs.com` 加入 `NO_PROXY`。如后续需要安装 `tosfsspec==2026.4.22`，需同时固定 `tosnativeclient==1.1.17`，避免解析 `1.1.20` 超时。
 5. **5090 推理环境 3 个前置条件**：基础镜像自带 Python 3.11.13 为静态编译，必须用 `--enable-shared` 重编才能加载 `torchcodec`；宿主机驱动 12.8 需配 `+cu128` PyTorch；`pillow` 与 `pillow-simd` 不能共存。

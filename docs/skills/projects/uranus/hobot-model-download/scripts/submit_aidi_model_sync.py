@@ -82,6 +82,53 @@ def query_status(receipt_path: Path, with_logs: bool) -> int:
     return 0
 
 
+def _pick_idlest_queue(
+    d,
+    project_id: str,
+    candidate_queues: list[str] | None,
+    allowed_clusters: tuple[str, ...],
+) -> tuple[str, str]:
+    """Select the accessible queue with the fewest Queuing jobs in TOS-reachable clusters."""
+    all_queues = {
+        (q.get("name") if isinstance(q, dict) else q.name): (q if isinstance(q, dict) else vars(q))
+        for q in d.compute_request.list_user_queues()
+    }
+    pool = candidate_queues or [
+        name
+        for name, info in all_queues.items()
+        if info.get("cluster") in allowed_clusters
+        and info.get("category") == "GPU"
+        and info.get("project_id") in ("", project_id)
+    ]
+    ranked: list[tuple[int, int, str, str]] = []
+    for qn in pool:
+        try:
+            q = d.get_queue(qn)
+        except Exception:
+            continue
+        if q.cluster not in allowed_clusters:
+            continue
+        if q.project_id and q.project_id != project_id:
+            continue
+        try:
+            res = d.compute_request.list_jobv2_api(
+                query_param={"queue": qn, "phase": "Queuing", "current": 1, "page_size": 100}
+            ).data
+            queuing = int(res.get("total") or len(res.get("list", [])))
+        except Exception:
+            queuing = 999999
+        total_cards = sum(int(getattr(r, "quantity", 0) or 0) for r in (q.resources or []))
+        if total_cards <= 0:
+            continue
+        ranked.append((queuing, -total_cards, qn, q.project_id or project_id))
+    if not ranked:
+        raise RuntimeError(f"No available queue found in clusters={allowed_clusters} for project={project_id}")
+    ranked.sort()
+    best_q, best_proj = ranked[0][2], ranked[0][3]
+    print(json.dumps({"auto_queue_candidates": [{"queue": x[2], "queuing": x[0], "cards": -x[1]} for x in ranked], "selected": best_q}), flush=True)
+    return best_q, best_proj
+
+
 def submit(args: argparse.Namespace) -> int:
     ak = os.environ.get("VOLC_ACCESSKEY", "")
     sk = os.environ.get("VOLC_SECRETKEY", "")
@@ -122,8 +169,12 @@ def submit(args: argparse.Namespace) -> int:
 
     save("preflight")
     d = _client().dag
+    if args.auto_queue:
+        clusters = tuple(c.strip() for c in args.allow_clusters.split(",") if c.strip())
+        args.queue, args.project_id = _pick_idlest_queue(d, args.project_id, args.candidate_queues, clusters)
+        data.update(queue=args.queue, project_id=args.project_id)
     q = d.get_queue(args.queue)
-    if not q or q.project_id != args.project_id:
+    if not q or (q.project_id and q.project_id != args.project_id):
         raise RuntimeError(f"Queue {args.queue} unavailable or mismatched with project {args.project_id}")
     if any(r.dag_name == name for r in d.query_dag_list(name=name)):
         raise RuntimeError(f"DAG already exists: {name}")
@@ -158,7 +209,7 @@ def submit(args: argparse.Namespace) -> int:
             name=name,
             project_id=args.project_id,
             queue_name=args.queue,
-            priority=3,
+            priority=args.priority,
             desc="Sync models from TOS to mounted AIDI bucket",
             code_package=CodePackageConfig(raw_package=LocalPackageItem(lpath=str(payload), follow_softlink=False)),
         )
@@ -205,6 +256,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", default=hobot_cfg.get("image", DEFAULT_IMAGE))
     parser.add_argument("--all", action="store_true", help="Sync all objects under --prefix instead of Wan 1.3B+5B default list")
     parser.add_argument("--file", dest="files", action="append", help="Relative object key under --prefix to sync (repeatable)")
+    parser.add_argument("--priority", type=int, default=int(hobot_cfg.get("priority", 5)), help="AIDI DAG priority (>=4 maps to high; default 5)")
+    parser.add_argument("--auto-queue", action="store_true", help="Pick the accessible queue with the fewest Queuing jobs in --allow-clusters")
+    parser.add_argument("--candidate-queue", dest="candidate_queues", action="append", help="Optional candidate queue name for --auto-queue (repeatable)")
+    parser.add_argument("--allow-clusters", default=hobot_cfg.get("allow_clusters", "vcloud"), help="Comma-separated TOS-reachable clusters for --auto-queue (default: vcloud)")
     parser.add_argument("--gpu", type=int, default=8)
     parser.add_argument("--cpu", type=int, default=64)
     parser.add_argument("--walltime", type=int, default=15)
