@@ -22,6 +22,18 @@ DEFAULT_QUEUE = "project-h20-hpc1-digua-vcloud"
 DEFAULT_IMAGE = "docker.hobot.cc/imagesys/uranus:20260414"
 
 
+def _load_hosts_defaults() -> dict:
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        return {}
+    cfg = Path(__file__).resolve().parent.parent / "hosts.toml"
+    if not cfg.is_file():
+        return {}
+    with cfg.open("rb") as f:
+        return tomllib.load(f)
+
+
 def _no_proxy(hosts: list[str]) -> None:
     prev = (os.environ.get("no_proxy") or os.environ.get("NO_PROXY", "")).split(",")
     val = ",".join(dict.fromkeys(x for x in [*prev, *hosts] if x))
@@ -124,11 +136,19 @@ def submit(args: argparse.Namespace) -> int:
                 hosts.append(h)
     _no_proxy(hosts)
 
+    extra_flags = []
+    if args.all:
+        extra_flags.append("--all")
+    for rel in args.files or []:
+        extra_flags.append(f"--file {shlex.quote(rel)}")
+    extra_str = (" " + " ".join(extra_flags)) if extra_flags else ""
+
     worker_cmd = (
         f"bash aidi_tos_sync_models_worker.sh "
         f"--bucket {shlex.quote(args.bucket)} "
         f"--prefix {shlex.quote(args.prefix)} "
         f"--dest {shlex.quote(args.dest)}"
+        f"{extra_str}"
     )
 
     with tempfile.TemporaryDirectory(prefix="aidi-sync-", dir="/tmp") as tmp:
@@ -168,23 +188,31 @@ def submit(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    defaults = _load_hosts_defaults()
+    tos_cfg = defaults.get("tos", {})
+    hobot_cfg = defaults.get("hobot", {})
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--status", type=Path, help="Query existing submission.json instead of submitting")
     parser.add_argument("--logs", action="store_true", help="Include log_url with --status")
     parser.add_argument("--name")
-    parser.add_argument("--bucket", default="uranus-data")
-    parser.add_argument("--prefix", default="model_weights")
-    parser.add_argument("--dest", default="/horizon-bucket/d-robotics-bucket/users/yukun.zhou/models")
-    parser.add_argument("--mount-bucket", default="d-robotics-bucket")
-    parser.add_argument("--project-id", default=DEFAULT_PROJECT_ID)
-    parser.add_argument("--queue", default=DEFAULT_QUEUE)
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser.add_argument("--bucket", default=tos_cfg.get("bucket", "uranus-data"))
+    parser.add_argument("--prefix", default=tos_cfg.get("prefix", "model_weights"))
+    parser.add_argument("--dest", default=hobot_cfg.get("models_dest", "/horizon-bucket/d-robotics-bucket/users/yukun.zhou/models"))
+    parser.add_argument("--mount-bucket", default=hobot_cfg.get("mount_bucket", "d-robotics-bucket"))
+    parser.add_argument("--project-id", default=hobot_cfg.get("project_id", DEFAULT_PROJECT_ID))
+    parser.add_argument("--queue", default=hobot_cfg.get("queue", DEFAULT_QUEUE))
+    parser.add_argument("--image", default=hobot_cfg.get("image", DEFAULT_IMAGE))
+    parser.add_argument("--all", action="store_true", help="Sync all objects under --prefix instead of Wan 1.3B+5B default list")
+    parser.add_argument("--file", dest="files", action="append", help="Relative object key under --prefix to sync (repeatable)")
     parser.add_argument("--gpu", type=int, default=8)
     parser.add_argument("--cpu", type=int, default=64)
     parser.add_argument("--walltime", type=int, default=15)
     parser.add_argument("--runs-dir", type=Path, default=Path.home() / "my_tmp/uranus")
     args = parser.parse_args(argv)
 
+    if args.all and args.files:
+        parser.error("--all and --file cannot be combined")
     if args.status is not None:
         return query_status(args.status, args.logs)
     return submit(args)

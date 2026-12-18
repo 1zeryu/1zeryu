@@ -1,0 +1,27 @@
+# Hobot 模型下载开发机与同步默认配置模板（不含任何 AK/SK/Token 等敏感凭据）
+# 使用方式：复制为同目录下的 hosts.toml（已被 .gitignore 忽略）并填写真实主机与路径。
+
+[volcano]
+host = "<volcano-host-ip>"
+port = 22
+user = "root"
+models_root = "/LargeModelDev/public/models"
+user_models_root = "/LargeModelDev/users/<user>/models"
+python = "/LargeModelDev/users/<user>/codes/projects/Uranus/.venv/bin/python"
+
+[hobot]
+host = "<hobot-dev-host>"
+user = "<user>"
+aidi_container = "<aidi-container-name>"
+set_tos_script = "~/codes/projects/Uranus/scripts/set_tos.sh"
+models_dest = "/horizon-bucket/d-robotics-bucket/users/<user>/models"
+mount_bucket = "d-robotics-bucket"
+project_id = "GA2020005"
+queue = "project-h20-hpc1-digua-vcloud"
+image = "docker.hobot.cc/imagesys/uranus:20260414"
+
+[tos]
+bucket = "uranus-data"
+prefix = "model_weights"
+endpoint = "tos-cn-beijing.ivolces.com"
+region = "cn-beijing"

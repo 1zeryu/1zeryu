@@ -119,15 +119,54 @@ def upload_models(
     print(f"VERIFIED_UPLOAD_OK: {len(items)} files ({total_bytes / GIB:.3f} GiB) in {time.perf_counter() - t_all:.1f}s", flush=True)
 
 
+def discover_files(src_root: Path) -> list[str]:
+    """Recursively list relative model files under src_root, skipping cache/git/temp files."""
+    if not src_root.is_dir():
+        raise FileNotFoundError(f"Source directory not found: {src_root}")
+    rel_paths: list[str] = []
+    for path in sorted(src_root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(src_root)
+        if any(part in {".cache", ".git", "__pycache__"} for part in rel.parts):
+            continue
+        if path.name.startswith(".") or path.name.endswith((".lock", ".incomplete", ".tmp")):
+            continue
+        rel_paths.append(rel.as_posix())
+    if not rel_paths:
+        raise FileNotFoundError(f"No model files found under {src_root}")
+    return rel_paths
+
+
+def _load_hosts_defaults() -> dict:
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        return {}
+    cfg = Path(__file__).resolve().parent.parent / "hosts.toml"
+    if not cfg.is_file():
+        return {}
+    with cfg.open("rb") as f:
+        return tomllib.load(f)
+
+
 def main(argv: list[str] | None = None) -> int:
+    defaults = _load_hosts_defaults()
+    tos_cfg = defaults.get("tos", {})
+    volc_cfg = defaults.get("volcano", {})
+
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--src", type=Path, default=Path("/LargeModelDev/public/models"))
-    parser.add_argument("--bucket", default="uranus-data")
-    parser.add_argument("--prefix", default="model_weights")
+    parser.add_argument("--src", type=Path, default=Path(volc_cfg.get("models_root", "/LargeModelDev/public/models")))
+    parser.add_argument("--bucket", default=tos_cfg.get("bucket", "uranus-data"))
+    parser.add_argument("--prefix", default=tos_cfg.get("prefix", "model_weights"))
     parser.add_argument("--task-num", type=int, default=16)
     parser.add_argument("--part-size-mib", type=int, default=32)
+    parser.add_argument("--all", action="store_true", help="Upload all regular files under --src (skips .cache/.git)")
     parser.add_argument("--file", dest="files", action="append", help="Relative model file path (repeatable); defaults to Wan 1.3B + 5B list")
     args = parser.parse_args(argv)
+
+    if args.all and args.files:
+        parser.error("--all and --file cannot be combined")
 
     ak = os.environ.get("VOLC_ACCESSKEY", "")
     sk = os.environ.get("VOLC_SECRETKEY", "")
@@ -136,10 +175,11 @@ def main(argv: list[str] | None = None) -> int:
 
     import tos
 
-    endpoint = os.environ.get("VOLC_ENDPOINT") or "tos-cn-beijing.ivolces.com"
-    region = os.environ.get("VOLC_REGION") or "cn-beijing"
+    endpoint = os.environ.get("VOLC_ENDPOINT") or tos_cfg.get("endpoint") or "tos-cn-beijing.ivolces.com"
+    region = os.environ.get("VOLC_REGION") or tos_cfg.get("region") or "cn-beijing"
     client = tos.TosClientV2(ak, sk, endpoint, region, enable_crc=False)
-    upload_models(client, args.src, args.bucket, args.prefix, args.files or DEFAULT_FILES, args.task_num, args.part_size_mib)
+    rel_paths = discover_files(args.src) if args.all else (args.files or DEFAULT_FILES)
+    upload_models(client, args.src, args.bucket, args.prefix, rel_paths, args.task_num, args.part_size_mib)
     return 0
 
 

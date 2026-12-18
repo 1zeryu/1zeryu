@@ -16,6 +16,18 @@ description: Hobot 模型下载：通过「火山开发机 → 火山 TOS → AI
 
 ---
 
+## 开发机配置文件（`hosts.toml`）
+
+所有火山开发机与地平线开发机的非密钥连接信息统一维护在 skill 目录下的 `hosts.toml`（已在 `.gitignore` 中忽略，**禁止写入任何 AK/SK、Token 或密码**；首次克隆仓库时可复制 [hosts.example.toml](hosts.example.toml) 为 `hosts.toml`）。当开发机 IP、SSH 端口、容器名、挂载路径或默认队列变更时，**直接修改 `hosts.toml` 即可**；Agent 执行本 skill 前先读取 `hosts.toml`，不再重复询问机器地址：
+
+- `[volcano]`：`host`、`port`、`user`、`models_root`、`user_models_root`、`python`
+- `[hobot]`：`host`、`user`、`aidi_container`、`set_tos_script`、`models_dest`、`mount_bucket`、`project_id`、`queue`、`image`
+- `[tos]`：`bucket`、`prefix`、`endpoint`、`region`
+
+`scripts/tos_upload_models.py` 与 `scripts/submit_aidi_model_sync.py` 在 Python 3.11+ 下会自动读取 `hosts.toml` 作为默认参数，命令行传参可随时覆盖。
+
+---
+
 ## 核心链路与文件清单
 
 ```text
@@ -95,6 +107,28 @@ set -a && source /path/to/set_tos.sh && set +a
 1. 核对目标目录下 18 个文件大小完整、无 `.tmp` 残留（`37.452 GiB`）。
 2. 将 Uranus 项目 `.env` 中的 `DIFFSYNTH_MODEL_BASE_PATH` 指向该目录（或软链到 `/home/users/<user>/models`），保持 `DIFFSYNTH_SKIP_DOWNLOAD=True`。
 3. 5090 开发机容器使用兼容驱动 `570.169` 的镜像 `uranus-hobot:cu128-py311`（共享版 Python 3.11.13 + `torch 2.9.1+cu128` + `torchcodec 0.9.0+cu128` + 去 `pillow-simd`）。
+
+---
+
+### 任意新模型目录通用同步（`--all`）
+
+除默认 Wan 1.3B + 5B 清单外，上述脚本均支持 `--all` 自动递归发现并同步任意模型目录（如 `Amazon-FAR/Ora-BF16`）：
+
+```bash
+# 1. 火山开发机：递归上传某模型目录下全部文件（自动跳过 .cache/.git）
+$VOLC_PYTHON scripts/tos_upload_models.py \
+  --src /LargeModelDev/users/<user>/models/Amazon-FAR/Ora-BF16 \
+  --bucket uranus-data \
+  --prefix model_weights/Amazon-FAR/Ora-BF16 \
+  --all
+
+# 2. 地平线 AIDI 提交容器：从 TOS prefix 列举并同步全部文件到挂载 Bucket
+/opt/hobot/venv/bin/python scripts/submit_aidi_model_sync.py \
+  --bucket uranus-data \
+  --prefix model_weights/Amazon-FAR/Ora-BF16 \
+  --dest /horizon-bucket/d-robotics-bucket/users/<user>/models/Amazon-FAR/Ora-BF16 \
+  --all
+```
 
 ---
 

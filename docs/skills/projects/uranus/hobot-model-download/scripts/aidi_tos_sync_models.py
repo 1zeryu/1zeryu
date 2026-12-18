@@ -111,6 +111,35 @@ def sync_models(
     print("TOS_MODEL_SYNC_OK", flush=True)
 
 
+def list_prefix_files(client, bucket: str, prefix: str) -> list[str]:
+    """List all non-empty object paths relative to prefix via TOS list_objects_type2."""
+    clean_prefix = prefix.strip("/")
+    list_prefix = f"{clean_prefix}/" if clean_prefix else ""
+    rel_paths: list[str] = []
+    token = ""
+    while True:
+        out = client.list_objects_type2(
+            bucket,
+            prefix=list_prefix,
+            continuation_token=token,
+            list_only_once=True,
+        )
+        for obj in out.contents or []:
+            key = obj.key
+            if key.endswith("/"):
+                continue
+            rel = key[len(list_prefix):] if list_prefix and key.startswith(list_prefix) else key
+            if not rel or "/.cache/" in f"/{rel}" or "/.git/" in f"/{rel}":
+                continue
+            rel_paths.append(rel)
+        if not out.is_truncated or not out.next_continuation_token:
+            break
+        token = out.next_continuation_token
+    if not rel_paths:
+        raise FileNotFoundError(f"No objects found under tos://{bucket}/{list_prefix}")
+    return sorted(rel_paths)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bucket", default="uranus-data")
@@ -118,8 +147,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dest", type=Path, required=True)
     parser.add_argument("--task-num", type=int, default=16)
     parser.add_argument("--part-size-mib", type=int, default=32)
+    parser.add_argument("--all", action="store_true", help="Sync all objects under --prefix via list_objects_type2")
     parser.add_argument("--file", dest="files", action="append", help="Optional relative key list; defaults to Wan 1.3B + 5B")
     args = parser.parse_args(argv)
+
+    if args.all and args.files:
+        emit("args", ok=False, reason="--all and --file cannot be combined")
+        return 2
 
     ak = os.environ.get("VOLC_ACCESSKEY", "")
     sk = os.environ.get("VOLC_SECRETKEY", "")
@@ -132,7 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     endpoint = os.environ.get("VOLC_ENDPOINT") or "tos-cn-beijing.ivolces.com"
     region = os.environ.get("VOLC_REGION") or "cn-beijing"
     client = tos.TosClientV2(ak, sk, endpoint, region, enable_crc=False)
-    sync_models(client, args.bucket, args.prefix, args.dest, args.files or MODEL_FILES, args.task_num, args.part_size_mib)
+    rel_paths = list_prefix_files(client, args.bucket, args.prefix) if args.all else (args.files or MODEL_FILES)
+    sync_models(client, args.bucket, args.prefix, args.dest, rel_paths, args.task_num, args.part_size_mib)
     return 0
 
 
