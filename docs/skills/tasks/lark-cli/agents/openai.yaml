@@ -1,0 +1,4 @@
+interface:
+  display_name: "飞书 CLI"
+  short_description: "使用飞书个人账号读取知识库、编辑云文档、组织文件并排查授权问题"
+  default_prompt: "使用 $lark-cli 处理指定的飞书文档并核验结果。"

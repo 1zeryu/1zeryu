@@ -35,6 +35,7 @@
 | zhihu-draft-publish | 把 Hugo 博客文章同步到知乎草稿箱（只写草稿，发布/删除需用户确认） |
 | research-guide | 深度研究/分析：证据层级、交叉验证、检索范式、子场景路由（官方英文 skill） |
 | ci-setup | 给软件项目从零搭建 CI：测试 + 依赖 + workflow 三件套串成 PR 门禁（含 Uranus 案例） |
+| [lark-cli](tasks/lark-cli/SKILL.md) | 飞书 CLI 登录与权限排查、知识库读取、云文档编辑、白板及快捷方式管理 |
 | pr-review | PR / 分支改动只读审核：排查既有配置兼容性风险、潜在 Bug、改动副作用、代码冗余与测试缺口 |
 
 ## projects（具体项目 · 领域知识）
